@@ -74,6 +74,21 @@
   .badges li { border: 1px solid var(--border); border-radius: 999px; padding: 2px 10px; font-size: .8125rem; background: var(--surface); }
   .badges li.fail { border-color: var(--danger); color: var(--danger); }
   .mini { display: inline-block; width: 14px; height: 14px; border-radius: 3px; border: 1px solid var(--border); vertical-align: -2px; margin-right: 4px; }
+  .dirs { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); }
+  .dir { border: 1px solid var(--border); border-radius: 12px; overflow: hidden; background: var(--surface); display: flex; flex-direction: column; }
+  .dir[aria-current=true] { outline: 3px solid var(--primary); outline-offset: 1px; }
+  .thumb { position: relative; height: 260px; overflow: hidden; background: var(--surface-2); border-bottom: 1px solid var(--border); }
+  .thumb iframe { position: absolute; top: 0; left: 0; width: 1280px; height: 1000px; border: 0; transform-origin: 0 0; pointer-events: none; }
+  .dir .meta { padding: 14px; display: grid; gap: 8px; flex: 1; }
+  .dir .meta h3 { margin: 0; }
+  .dir .meta p { margin: 0; font-size: .875rem; color: var(--muted); }
+  .dir .row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: auto; }
+  .chips2 { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; padding: 0; margin: 0; }
+  .chips2 li { font-size: .75rem; border: 1px solid var(--border); border-radius: 999px; padding: 1px 8px; }
+  iframe.full { width: 100%; height: 820px; border: 1px solid var(--border); border-radius: 10px; background: #fff; }
+  .viewport-toggle { display: flex; flex-wrap: wrap; gap: 6px; }
+  .code-head { flex-wrap: wrap; }
+  .viewport-toggle button[aria-pressed=true] { background: var(--primary); color: var(--on-primary); }
   .alert { border-radius: 8px; padding: 12px 14px; background: var(--danger-bg); color: var(--danger); margin-top: 16px; }
   .alert code { color: inherit; }
   .swatches { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(120px, 40%), 1fr)); gap: 12px; }
@@ -167,7 +182,7 @@
         </div>
         <div class="actions">
           <button type="submit" class="primary" id="ds-go">Generate design system</button>
-          <label style="display:flex;gap:8px;align-items:center;font-weight:400;margin:0"><input type="checkbox" id="ds-preview" checked style="width:20px;height:20px"> Include live preview</label>
+          <label style="display:flex;gap:8px;align-items:center;font-weight:400;margin:0"><input type="checkbox" id="ds-preview" checked style="width:20px;height:20px"> Show page previews</label>
         </div>
       </form>
       <div id="ds-error" role="alert"></div>
@@ -208,6 +223,7 @@
   const $ = (id) => document.getElementById(id);
   const KEY_STORE = "uipro_playground_key";
   let selectedPalette = null;
+  let selectedDirection = 0;
   const DOMAINS = ["style","color","typography","google-fonts","product","landing","ux","icons","chart","gsap","react","web"];
   const STACKS = ["react","nextjs","vue","svelte","astro","nuxtjs","nuxt-ui","angular","laravel","html-tailwind","shadcn","threejs","react-native","flutter","swiftui","jetpack-compose","javafx","wpf","winui","avalonia","uno","uwp","pyside6-qss"];
 
@@ -359,6 +375,73 @@
     document.head.append(el("link", { rel: "stylesheet", href: url, "data-font": url }));
   }
 
+  $("ds-query").addEventListener("input", () => { selectedDirection = 0; });
+
+  // ---------- design directions (3 live mini-sites + full view)
+  function openPage(html) {
+    const url = URL.createObjectURL(new Blob([html], { type: "text/html" }));
+    window.open(url, "_blank", "noopener");
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  }
+  function downloadPage(html, name) {
+    const a = el("a", { href: URL.createObjectURL(new Blob([html], { type: "text/html" })), download: name });
+    document.body.append(a); a.click(); a.remove();
+  }
+  function scaleThumbs(root) {
+    root.querySelectorAll(".thumb").forEach(t => { const f = t.querySelector("iframe"); if (f) f.style.transform = "scale(" + (t.clientWidth / 1280) + ")"; });
+  }
+  window.addEventListener("resize", () => scaleThumbs(document));
+
+  function renderDirections(data) {
+    const dirs = data.directions;
+    const sel = Math.min(selectedDirection, dirs.length - 1);
+    const wrap = el("div", { class: "card" },
+      el("h2", {}, "3 design directions"),
+      el("p", { class: "hint" }, "Each direction changes layout, shapes, type treatment, density and colors — not just the palette. Select one to make it the main design below."));
+    const grid = el("div", { class: "dirs" });
+    dirs.forEach((d, i) => {
+      const L = d.layout;
+      const thumb = el("div", { class: "thumb" });
+      if (d.page_html) {
+        const f = el("iframe", { title: "Preview of " + d.name, sandbox: "", loading: "lazy", tabindex: "-1", "aria-hidden": "true" });
+        f.srcdoc = d.page_html; thumb.append(f);
+      } else thumb.append(el("p", { class: "hint", style: "padding:16px" }, "Turn on page previews to see it."));
+      const use = el("button", { type: "button", class: i === sel ? "primary" : "" }, i === sel ? "Selected" : "Use this direction");
+      use.addEventListener("click", () => { selectedDirection = i; $("form-ds").requestSubmit(); });
+      const open = el("button", { type: "button" }, "Open full page");
+      open.addEventListener("click", () => d.page_html && openPage(d.page_html));
+      grid.append(el("article", { class: "dir", "aria-current": String(i === sel) }, thumb,
+        el("div", { class: "meta" },
+          el("h3", {}, (i + 1) + ". " + d.name),
+          el("p", {}, d.rationale),
+          el("ul", { class: "chips2", "aria-label": "Design dimensions" },
+            [L.hero + " hero", L.shape + " corners", L.surface + " surfaces", L.type + " type", L.density, d.mode, d.palette_name].map(t => el("li", {}, t))),
+          el("div", { class: "row" }, use, open))));
+    });
+    wrap.append(grid);
+    const d = dirs[sel];
+    if (d && d.page_html) {
+      const big = el("iframe", { class: "full", title: "Full page: " + d.name, sandbox: "" });
+      big.srcdoc = d.page_html;
+      const vp = el("div", { class: "viewport-toggle", role: "group", "aria-label": "Preview width" });
+      [["Desktop", "100%"], ["Tablet", "820px"], ["Mobile", "390px"]].forEach(([label, w], k) => {
+        const b = el("button", { type: "button", "aria-pressed": String(k === 0) }, label);
+        b.addEventListener("click", () => { big.style.width = w; vp.querySelectorAll("button").forEach(x => x.setAttribute("aria-pressed", String(x === b))); });
+        vp.append(b);
+      });
+      const fileName = (($("ds-name").value.trim() || "design") + "-" + d.name).toLowerCase().replace(/[^a-z0-9]+/g, "-") + ".html";
+      const dl = el("button", { type: "button" }, "Download HTML");
+      dl.addEventListener("click", () => downloadPage(d.page_html, fileName));
+      wrap.append(el("div", { style: "margin-top:24px" },
+        el("div", { class: "code-head" }, el("h3", { style: "margin:0" }, "Selected: " + d.name), vp),
+        el("p", { class: "hint" }, "Photo brief: " + d.imagery),
+        big,
+        el("div", { class: "actions" }, copyButton(() => d.page_html, "Copy HTML"), dl, copyButton(() => d.tokens_css, "Copy CSS tokens"), copyButton(() => d.tailwind, "Copy Tailwind theme"))));
+    }
+    requestAnimationFrame(() => scaleThumbs(wrap));
+    return wrap;
+  }
+
   // ---------- design system rendering
   // Headline for the font sample: the user's project name, else the detected product type.
   function sampleHeadline(data) {
@@ -370,6 +453,7 @@
   function renderDesignSystem(data) {
     const ds = data.design_system;
     const out = [];
+    if (Array.isArray(data.directions) && data.directions.length) out.push(renderDirections(data));
     const m = data.match || {};
     const notices = {
       selected: ["notice", "Product type: " + m.product_type + " (your choice)."],
@@ -457,12 +541,6 @@
       out.push(el("div", { class: "card" }, el("h2", {}, "Motion: " + (ds.motion_snippet.Category || "") + " (" + (ds.motion_snippet["Intensity Tier"] || "") + ")"),
         codeBlock("GSAP snippet", ds.motion_snippet["GSAP Snippet"])));
     }
-    if (data.preview_html) {
-      const frame = el("iframe", { class: "preview", title: "Live preview of the generated design system", sandbox: "allow-scripts", loading: "lazy" });
-      frame.srcdoc = data.preview_html;
-      out.push(el("div", { class: "card" }, el("div", { class: "code-head" }, el("h2", { style: "margin:0" }, "Live preview"),
-        copyButton(() => data.preview_html, "Copy HTML")), frame));
-    }
     out.push(el("details", { class: "card" }, el("summary", {}, "Raw JSON response"), codeBlock("JSON", JSON.stringify(data, null, 2))));
     return out;
   }
@@ -489,6 +567,7 @@
     const bc = $("ds-colors").value.split(/[,;]/).map(v => v.trim()).filter(Boolean);
     if (bc.length) body.brand_colors = bc;
     else if (selectedPalette) body.palette = selectedPalette;
+    if (selectedDirection) body.direction_index = selectedDirection;
     selectedPalette = null;
     for (const dial of ["variance", "motion", "density"]) { const v = $("ds-" + dial).value; if (v) body[dial] = Number(v); }
     run($("ds-go"), $("ds-error"), $("ds-out"), async () => { $("ds-out").replaceChildren(...renderDesignSystem(await api("design-system", body))); });

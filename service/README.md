@@ -78,6 +78,8 @@ Lists `product_types` (all 194), `brief_languages`, domains, stacks, RTL levels,
 | `product_type` | string | Exact product type from `GET /api/meta` → `product_types` (194). Forces the match |
 | `brand_colors` | 1–3 strings | Your colors: hex (`#002B7F`) or names in EN/RO (`navy`, `roșu`, `albastru închis`). **Always win** |
 | `palette` | string | Name of a curated palette from `design.palette_options` (e.g. `"Supper Club"`) |
+| `direction_index` | 0–2 | Which of the 3 design directions becomes `design_system` (default 0 = best match) |
+| `page_lang` | `en` \| `ro` | Language of the generated pages (default: detected from the brief) |
 | `project_name` | string | Shown in markdown/preview |
 | `variance` | 1–10 | 1 = centered/minimal, 10 = bold/asymmetric |
 | `motion` | 1–10 | Higher attaches a richer GSAP animation snippet |
@@ -87,7 +89,10 @@ Lists `product_types` (all 194), `brief_languages`, domains, stacks, RTL levels,
 | `include_preview` | boolean | Adds `preview_html`, a self-contained preview page |
 | `lang`, `direction` | string, `ltr`/`rtl` | Preview language and text direction |
 
-Returns `match`, `design` and `design_system`.
+Returns `match`, `design`, `directions`, `page_lang` and `design_system`.
+
+**`directions`** (always 3) are complete, deliberately different art directions for the category. Each has:
+`name`, `rationale`, `layout` (`hero`, `shape`, `surface`, `type`, `density`, `nav`, `button`, `motion`), `imagery` (photo brief), `colors`, `typography`, `shape_tokens`, `type_tokens`, `spacing_tokens`, `tokens_css`, `tailwind`, and with `include_preview: true` a full landing page in `page_html` (self-contained HTML, no scripts). `preview_html` is the page of the chosen direction.
 
 `design` describes the colors and fonts used:
 
@@ -128,6 +133,22 @@ Domains: `style, color, typography, google-fonts, product, landing, ux, icons, c
 Body ≤ 8 KB · `query` ≤ 200 chars · unknown fields are rejected (typos fail loudly) · `Cache-Control: no-store`.
 
 ---
+
+## Design directions (why results no longer look the same)
+
+Changing only colors and fonts produced near-identical pages, which is the main reason designers drop AI tools ("generic output"). Each of the 31 category families now has **3 art directions** (`service/directions.py`) that differ on at least 4 of 10 dimensions, always including the hero layout:
+
+| Dimension | Options |
+|---|---|
+| Hero | full-bleed image, split, newspaper masthead, centered statement, bento grid, product showcase, oversized type |
+| Shape | sharp, soft, round, pill |
+| Surface | hairline borders, soft shadows, tonal fills, thick outline + offset shadow |
+| Type | editorial, display caps, tight, light, friendly, mono |
+| Density, nav, buttons, motion | airy/balanced/compact · split/centered/minimal/pill · solid/outline/underline · none/subtle/expressive |
+
+Pages are built from **category blueprints** (`service/content.py`): the sections real sites in that industry use (menu + hours for restaurants, practice areas + case results + consultation form for law firms, specialties + doctors for clinics, line-up + tickets for festivals…), with sample copy in **English and Romanian**. `service/render.py` turns a direction + blueprint into the page, CSS tokens and a Tailwind theme.
+
+Guard rails, enforced by tests: 30 different briefs must give at least 25 different lead layouts and at least 6 hero types; the 3 directions of every brief must have 3 different heroes; every direction meets WCAG AA; single-weight display fonts are never faux-bolded; user text is HTML-escaped.
 
 ## Product finder (English + Romanian)
 

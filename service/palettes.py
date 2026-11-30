@@ -752,9 +752,9 @@ def _pick(options, moods, avoid=()):
     return max(enumerate(options), key=score)[1]
 
 
-def curated(product_type, moods=(), avoid=(), palette_name=None):
+def curated(product_type, moods=(), avoid=(), palette_name=None, family=None):
     """Return (family_id, label, colors, palette_name, mode, fonts, palette_options, font_options)."""
-    fam_id = family_for(product_type)
+    fam_id = family if family in FAMILIES else family_for(product_type)
     fam = FAMILIES[fam_id]
     moods = [m.lower() for m in moods]
     chosen = [p for p in fam["palettes"] if palette_name and p["name"] == palette_name]
