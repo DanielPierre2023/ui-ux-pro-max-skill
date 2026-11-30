@@ -328,6 +328,111 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(d["design"]["mode"], "dark")
         self.assertEqual(call("POST", "/api/design-system", {"query": "restaurant", "palette": "Nope"})[0], 400)
 
+    # -- design directions: real variety, real pages
+    BRIEFS = ["news site", "online clothing shop", "luxury jewelry", "restaurant", "coffee shop",
+              "mountain guesthouse", "dental clinic", "medical clinic", "yoga studio", "beauty salon", "gym",
+              "law firm", "bank", "crypto exchange", "real estate agency", "construction company",
+              "online courses", "kids learning app", "charity", "church", "saas dashboard", "developer tool",
+              "ai chatbot", "security company", "photography portfolio", "creative agency", "music festival",
+              "video game", "car dealership", "organic farm"]
+
+    def test_directions_data_is_complete_and_valid(self):
+        from service import directions as dmod, palettes as p
+        from service.content import CONTENT
+        vocab = {"hero": {"fullbleed", "split", "masthead", "statement", "bento", "showcase", "oversized"},
+                 "shape": set(dmod.SHAPE), "surface": {"border", "shadow", "tonal", "outline"},
+                 "type": set(dmod.TYPE), "density": set(dmod.DENSITY), "nav": {"split", "centered", "minimal", "pill"},
+                 "button": {"solid", "outline", "underline"}, "motion": {"none", "subtle", "expressive"}}
+        self.assertEqual(set(dmod.DIRECTIONS), set(p.FAMILIES))
+        self.assertEqual(set(CONTENT), set(p.FAMILIES))
+        for fam, dirs in dmod.DIRECTIONS.items():
+            self.assertEqual(len(dirs), 3, fam)
+            names = {x["name"] for x in p.FAMILIES[fam]["palettes"]}
+            for d in dirs:
+                self.assertIn(d["palette"], names, (fam, d["name"]))
+                self.assertLess(d["font"], len(p.FAMILIES[fam]["fonts"]))
+                for k, allowed in vocab.items():
+                    self.assertIn(d[k], allowed, (fam, d["name"], k))
+
+    def test_directions_in_a_family_differ_on_at_least_four_dimensions(self):
+        from service.directions import DIRECTIONS, DIMENSIONS
+        for fam, dirs in DIRECTIONS.items():
+            for i in range(3):
+                for j in range(i + 1, 3):
+                    diff = sum(dirs[i][k] != dirs[j][k] for k in DIMENSIONS)
+                    self.assertGreaterEqual(diff, 4, (fam, dirs[i]["name"], dirs[j]["name"], diff))
+                    self.assertNotEqual(dirs[i]["hero"], dirs[j]["hero"], (fam, "hero layouts must differ"))
+
+    def test_thirty_briefs_do_not_look_the_same(self):
+        from service.render import layout_fingerprint
+        firsts, heroes = set(), set()
+        for q in self.BRIEFS:
+            d = self._ds({"query": q})
+            fam = d["design"]["family"]
+            L = d["directions"][0]["layout"]
+            firsts.add((fam, L["hero"], L["nav"], L["shape"], L["surface"], L["type"]))
+            heroes.add(L["hero"])
+            self.assertEqual(len({x["layout"]["hero"] for x in d["directions"]}), 3, q)
+        self.assertGreaterEqual(len(firsts), 25)
+        self.assertGreaterEqual(len(heroes), 6)
+
+    def test_every_direction_renders_a_real_page(self):
+        d = self._ds({"query": "restaurant", "include_preview": True})
+        for x in d["directions"]:
+            page = x["page_html"]
+            self.assertTrue(page.startswith("<!doctype html>"))
+            self.assertIn("Casa Olivia", page)
+            self.assertIn("Tonight", page)            # category-specific section
+            self.assertIn(x["colors"]["primary"], page)
+            self.assertIn("fonts.googleapis.com", page)
+        self.assertEqual(d["preview_html"], d["directions"][0]["page_html"])
+        self.assertEqual(len({x["page_html"] for x in d["directions"]}), 3)
+
+    def test_romanian_brief_gets_romanian_page(self):
+        d = self._ds({"query": "firmă de avocatură în Cluj", "include_preview": True})
+        self.assertEqual(d["page_lang"], "ro")
+        self.assertIn('lang="ro"', d["directions"][0]["page_html"])
+        self.assertIn("Solicită o consultație", d["directions"][0]["page_html"])
+        en = self._ds({"query": "law firm", "include_preview": True, "page_lang": "en"})
+        self.assertIn("Request a consultation", en["directions"][0]["page_html"])
+
+    def test_user_colors_apply_to_all_three_directions(self):
+        d = self._ds({"query": "site de știri în culorile drapelului"})
+        self.assertEqual({x["colors"]["primary"] for x in d["directions"]}, {"#002B7F"})
+        self.assertEqual(len({x["layout"]["hero"] for x in d["directions"]}), 3)
+
+    def test_direction_index_selects_design_system(self):
+        d = self._ds({"query": "restaurant", "direction_index": 1})
+        self.assertEqual(d["design_system"]["direction"], d["directions"][1]["name"])
+        self.assertEqual(d["design_system"]["colors"]["primary"], d["directions"][1]["colors"]["primary"])
+        self.assertEqual(call("POST", "/api/design-system", {"query": "a", "direction_index": 3})[0], 400)
+
+    def test_text_direction_field_still_works(self):
+        self.assertEqual(call("POST", "/api/design-system", {"query": "news", "direction": "rtl"})[0], 200)
+
+    def test_single_weight_display_fonts_are_not_faux_bold(self):
+        from service.directions import directions_for
+        from service.render import tokens_css
+        for d in directions_for("fitness_sport"):
+            css = tokens_css(d)
+            if d["typography"]["heading"] in ("Anton", "Bebas Neue"):
+                self.assertIn("--heading-weight: 400;", css)
+                self.assertNotIn("--heading-tracking: -", css)
+
+    def test_project_name_is_escaped_in_pages(self):
+        d = self._ds({"query": "restaurant", "project_name": "<script>alert(1)</script>", "include_preview": True})
+        self.assertNotIn("<script>alert(1)</script>", d["directions"][0]["page_html"])
+        self.assertIn("&lt;script&gt;", d["directions"][0]["page_html"])
+
+    def test_directions_meet_wcag_aa(self):
+        from service import palettes as p
+        from service.directions import DIRECTIONS, directions_for
+        for fam in DIRECTIONS:
+            for d in directions_for(fam):
+                c = d["colors"]
+                for a, b in (("foreground", "background"), ("on_primary", "primary"), ("muted_foreground", "muted"), ("on_accent", "accent")):
+                    self.assertGreaterEqual(p.contrast(c[a], c[b]), 4.5, (fam, d["name"], a))
+
 
 if __name__ == "__main__":
     unittest.main()

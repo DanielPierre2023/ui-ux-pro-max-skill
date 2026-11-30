@@ -39,12 +39,13 @@ from core import AVAILABLE_STACKS, CSV_CONFIG, RTL_LEVEL_CHOICES, search, search
 from design_system import (  # noqa: E402
     build_design_tokens, format_markdown, format_tokens_css, generate_design_system,
 )
-from preview import format_preview_html  # noqa: E402
 
 import design_system as _engine  # noqa: E402
 from service.product_finder import PRODUCT_TYPES, _normalize, resolve  # noqa: E402
 from service import palettes as pal  # noqa: E402
 from service.user_colors import parse_brand_colors, parse_colors  # noqa: E402
+from service.directions import directions_for  # noqa: E402
+from service.render import detect_lang, render_page, tailwind_theme, tokens_css  # noqa: E402
 
 MOOD_TAGS = sorted({t for fam in pal.FAMILIES.values()
                     for opt in fam["palettes"] + fam["fonts"] for t in opt["tags"]})
@@ -77,7 +78,7 @@ def _engine_with_product(product_type):
         finally:
             _engine.search = original
 
-API_VERSION = "1.2.0"
+API_VERSION = "2.0.0"
 MAX_BODY_BYTES = 8 * 1024
 MAX_QUERY_CHARS = 200
 MAX_NAME_CHARS = 80
@@ -196,7 +197,7 @@ def _results_meta(result):
 
 # ---------------------------------------------------------------- handlers
 
-DS_FIELDS = ("query", "product_type", "brand_colors", "palette", "project_name", "variance", "motion", "density",
+DS_FIELDS = ("query", "product_type", "brand_colors", "palette", "direction_index", "page_lang", "project_name", "variance", "motion", "density",
              "tokens", "format", "include_preview", "lang", "direction")
 
 
@@ -206,6 +207,8 @@ def _design_system_args(body):
         "product_type": _product_type(body),
         "brand_colors": _brand_colors(body),
         "palette": _string(body, "palette", max_len=40),
+        "direction_index": _int(body, "direction_index", 0, 2),
+        "page_lang": _choice(body, "page_lang", ("en", "ro")),
         "project_name": _string(body, "project_name", max_len=MAX_NAME_CHARS),
         "variance": _int(body, "variance", 1, 10),
         "motion": _int(body, "motion", 1, 10),
@@ -255,7 +258,7 @@ def _apply_design(ds, args, match):
     user = explicit or parsed["colors"]
     avoid = parsed["avoid"]
     fam_id, fam_label, colors, pal_name, mode, fonts, options, font_options = pal.curated(
-        match.get("product_type"), moods, avoid, args.get("palette"))
+        match.get("product_type"), moods, avoid, args.get("palette"), family=match.get("family_hint"))
     if args.get("palette") and pal_name != args["palette"]:
         raise ApiError(400, "invalid_field", f"'palette' must be one of: {', '.join(o['name'] for o in options)}")
     source = "curated"
@@ -277,9 +280,23 @@ def _apply_design(ds, args, match):
         label = parsed["flag"] + " flag" if parsed["flag"] and not explicit else ", ".join(user)
         colors["notes"] = f"Your colors ({label}); neutrals and text colors derived and contrast-checked"
         pal_name = "Your colors"
+    dirs = directions_for(fam_id, moods, user_colors=user or None, avoid=avoid,
+                          palette_override=None if user else args.get("palette"),
+                          product_type=match.get("product_type"))
+    chosen = dirs[args.get("direction_index") or 0]
+    if not args.get("palette") or user:
+        colors, fonts, mode = chosen["colors"], chosen["typography"], chosen["mode"]
+        if not user:
+            pal_name = chosen["palette_name"]
+        else:
+            colors["notes"] = colors.get("notes") or "Your colors"
+    else:
+        fonts = chosen["typography"]
     ds["colors"] = colors
     ds["color_mode"] = mode
     ds["typography"] = fonts
+    ds["layout"] = chosen["layout"]
+    ds["direction"] = chosen["name"]
     checks = {
         "text_on_background": (colors["foreground"], colors["background"]),
         "text_on_card": (colors["card_foreground"], colors["card"]),
@@ -296,6 +313,7 @@ def _apply_design(ds, args, match):
         "moods": moods,
         "contrast": {k: round(pal.contrast(a, b), 2) for k, (a, b) in checks.items()},
         "palette_options": options, "font_options": font_options,
+        "direction": chosen["name"], "_directions": dirs,
     }
 
 
@@ -315,24 +333,37 @@ def handle_design_system(body):
     token_format = _choice(body, "tokens", TOKEN_FORMATS + ("both",))
     text_format = _choice(body, "format", TEXT_FORMATS, default="json")
     include_preview = _bool(body, "include_preview")
-
     ds, match, design = _generate(args)
-    payload = {"query": args["query"], "match": match, "design": design, "design_system": ds}
+    dirs = design.pop("_directions")
+    lang = args.get("page_lang") or detect_lang(args["query"])
+    name = args["project_name"]
+    directions = []
+    for d in dirs:
+        item = {k: d[k] for k in ("id", "name", "rationale", "tags", "palette_name", "mode", "colors",
+                                  "typography", "layout", "imagery", "shape_tokens", "type_tokens", "spacing_tokens")}
+        item["tokens_css"] = tokens_css(d)
+        item["tailwind"] = tailwind_theme(d)
+        if include_preview:
+            item["page_html"] = render_page(d, design["family"], lang, name)
+        directions.append(item)
+    payload = {"query": args["query"], "match": match, "design": design, "page_lang": lang,
+               "directions": directions, "design_system": ds}
     if token_format:
         payload["tokens"] = _tokens_payload(ds, token_format)
     if text_format == "markdown":
         payload["markdown"] = format_markdown(ds)
     if include_preview:
-        payload["preview_html"] = format_preview_html(ds)
+        payload["preview_html"] = directions[args.get("direction_index") or 0]["page_html"]
     return payload
 
 
 def handle_tokens(body):
-    allowed = ("query", "product_type", "brand_colors", "palette", "project_name", "variance", "motion", "density", "format")
+    allowed = ("query", "product_type", "brand_colors", "palette", "direction_index", "project_name", "variance", "motion", "density", "format")
     _reject_unknown(body, allowed)
     args = _design_system_args({k: v for k, v in body.items() if k != "format"})
     token_format = _choice(body, "format", TOKEN_FORMATS + ("both",), default="both")
     ds, match, design = _generate(args)
+    design.pop("_directions", None)
     return {"query": args["query"], "match": match, "design": {k: design[k] for k in (
         "family", "palette_source", "palette_name", "mode", "user_colors", "contrast")},
         "tokens": _tokens_payload(ds, token_format)}

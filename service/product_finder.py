@@ -275,6 +275,20 @@ def translate_moods(query):
     return out
 
 
+# Phrases that name a business the 194 product types lack; they keep the
+# closest product type but select a better-fitting design family.
+FAMILY_HINTS = {phrase: "security_cyber" for phrase in (
+    "security company", "security services", "bodyguard", "close protection", "security guard",
+    "paza", "protectie", "firma de paza", "agenti de securitate", "garda de corp")}
+
+
+def family_hint(matched_terms):
+    for t in matched_terms or ():
+        if t in FAMILY_HINTS:
+            return FAMILY_HINTS[t]
+    return None
+
+
 def resolve(query, product_type=None):
     """Build the query sent to the engine and describe how the product was chosen."""
     moods = translate_moods(query)
@@ -285,5 +299,5 @@ def resolve(query, product_type=None):
         method = "recognized" if chosen else "engine"
     parts = [chosen] if chosen else []
     parts += moods + [query]
-    return " ".join(parts), {"product_type": chosen, "method": method,
-                             "matched_terms": matched, "translated_moods": moods}
+    return " ".join(parts), {"product_type": chosen, "method": method, "matched_terms": matched,
+                             "translated_moods": moods, "family_hint": family_hint(matched)}
