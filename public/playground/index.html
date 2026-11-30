@@ -333,6 +333,13 @@
   }
 
   // ---------- design system rendering
+  // Headline for the font sample: the user's project name, else the detected product type.
+  function sampleHeadline(data) {
+    const name = $("ds-name").value.trim();
+    const ds = data.design_system || {};
+    return (name || ds.category || "Your headline") + " — set in " + ((ds.typography && ds.typography.heading) || "the heading font");
+  }
+
   function renderDesignSystem(data) {
     const ds = data.design_system;
     const out = [];
@@ -361,8 +368,8 @@
       loadFonts(ty.google_fonts_url);
       out.push(el("div", { class: "card" }, el("h2", {}, "Typography"),
         el("div", { class: "type-sample" },
-          el("p", { class: "h", style: "font-family:'" + String(ty.heading).replace(/'/g, "") + "', serif" }, "Știri din Transilvania · Headline"),
-          el("p", { class: "b", style: "font-family:'" + String(ty.body).replace(/'/g, "") + "', sans-serif" }, "Body text sample with Romanian diacritics: ă â î ș ț — Ă Â Î Ș Ț. The quick brown fox jumps over the lazy dog.")),
+          el("p", { class: "h", style: "font-family:'" + String(ty.heading).replace(/'/g, "") + "', serif" }, sampleHeadline(data)),
+          el("p", { class: "b", style: "font-family:'" + String(ty.body).replace(/'/g, "") + "', sans-serif" }, "Body text in " + ty.body + ". The quick brown fox jumps over the lazy dog. Diacritics: ă â î ș ț · ä ö ü ß · é è ç.")),
         el("div", { style: "margin-top:12px" }, kv({ heading: ty.heading, body: ty.body, mood: ty.mood, best_for: ty.best_for })),
         ty.css_import ? el("div", { style: "margin-top:12px" }, codeBlock("CSS import", ty.css_import)) : null));
     }
