@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>UI/UX Pro Max Design API</title>
+  <style>
+    :root { color-scheme: light dark; --fg: #0f172a; --bg: #ffffff; --muted: #475569; --code: #f1f5f9; }
+    @media (prefers-color-scheme: dark) { :root { --fg: #e2e8f0; --bg: #0b1120; --muted: #94a3b8; --code: #1e293b; } }
+    body { margin: 0; font: 16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: var(--fg); background: var(--bg); }
+    main { max-width: 42rem; margin: 0 auto; padding: 3rem 1.25rem; }
+    h1 { font-size: 1.75rem; line-height: 1.25; margin: 0 0 .5rem; }
+    p { color: var(--muted); }
+    code { background: var(--code); padding: .1rem .35rem; border-radius: .25rem; font-size: .9em; }
+    ul { padding-left: 1.25rem; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>UI/UX Pro Max Design API</h1>
+    <p>Private design-intelligence service. All endpoints except <code>/api/health</code> need an API key.</p>
+    <ul>
+      <li><code>GET /api/health</code></li>
+      <li><code>GET /api/meta</code></li>
+      <li><code>POST /api/design-system</code></li>
+      <li><code>POST /api/tokens</code></li>
+      <li><code>POST /api/search</code></li>
+      <li><code>POST /api/stack</code></li>
+    </ul>
+  </main>
+</body>
+</html>
