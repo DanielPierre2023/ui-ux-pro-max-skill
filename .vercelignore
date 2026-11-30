@@ -1,0 +1,20 @@
+# Only the design API is deployed: api/, service/, src/ui-ux-pro-max/, public/.
+# Entries are anchored with a leading "/" so they never match the engine's
+# own folders (e.g. src/ui-ux-pro-max/scripts/).
+/.claude/
+/.claude-plugin/
+/.github/
+/cli/
+/docs/
+/gallery/
+/preview/
+/projects/
+/screenshots/
+/scripts/
+/stack/
+/README.*.md
+/CODE_OF_CONDUCT.md
+/CONTRIBUTING.md
+/skill.json
+/service/tests/
+__pycache__/

@@ -1,0 +1,367 @@
+"""
+UI/UX Pro Max design API - WSGI application (Python standard library only).
+
+Wraps the unchanged engine in src/ui-ux-pro-max/scripts so the fork can be
+synced with upstream without conflicts. Deployed on Vercel via api/index.py;
+also runnable locally with `python -m service.app` for testing.
+
+Endpoints (JSON in, JSON out):
+  GET  /api/health          public liveness probe
+  GET  /api/meta            domains, stacks, dial ranges, limits
+  POST /api/design-system   full design system for a product brief
+  POST /api/tokens          design tokens only (css and/or dtcg)
+  POST /api/search          one-domain lookup (style, color, ux, ...)
+  POST /api/stack           stack-specific implementation guidance
+
+Configuration (environment variables, set in the Vercel dashboard):
+  UIPRO_API_KEYS          required; comma-separated keys (several = rotation)
+  UIPRO_ALLOWED_ORIGINS   optional; comma-separated origins for browser CORS
+"""
+
+import hmac
+import json
+import os
+import sys
+import time
+import traceback
+import uuid
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+ENGINE_DIR = ROOT / "src" / "ui-ux-pro-max" / "scripts"
+if str(ENGINE_DIR) not in sys.path:
+    sys.path.insert(0, str(ENGINE_DIR))
+
+from core import AVAILABLE_STACKS, CSV_CONFIG, RTL_LEVEL_CHOICES, search, search_stack  # noqa: E402
+from design_system import (  # noqa: E402
+    build_design_tokens, format_markdown, format_tokens_css, generate_design_system,
+)
+from preview import format_preview_html  # noqa: E402
+
+API_VERSION = "1.0.0"
+MAX_BODY_BYTES = 8 * 1024
+MAX_QUERY_CHARS = 200
+MAX_NAME_CHARS = 80
+MAX_RESULTS_LIMIT = 20
+DEFAULT_RESULTS = 3
+DOMAINS = sorted(CSV_CONFIG.keys())
+STACKS = sorted(AVAILABLE_STACKS)
+RTL_LEVELS = sorted(level for level in RTL_LEVEL_CHOICES if level != "all")
+TOKEN_FORMATS = ("css", "dtcg")
+TEXT_FORMATS = ("json", "markdown")
+
+
+class ApiError(Exception):
+    def __init__(self, status, code, message):
+        super().__init__(message)
+        self.status = status
+        self.code = code
+        self.message = message
+
+
+STATUS_TEXT = {
+    200: "200 OK", 204: "204 No Content", 400: "400 Bad Request",
+    401: "401 Unauthorized", 404: "404 Not Found", 405: "405 Method Not Allowed",
+    413: "413 Payload Too Large", 415: "415 Unsupported Media Type",
+    500: "500 Internal Server Error", 503: "503 Service Unavailable",
+}
+
+
+# ---------------------------------------------------------------- config
+
+def _csv_env(name):
+    return [item.strip() for item in os.environ.get(name, "").split(",") if item.strip()]
+
+
+def _engine_commit():
+    return os.environ.get("VERCEL_GIT_COMMIT_SHA", "")[:7] or "local"
+
+
+# ---------------------------------------------------------------- validation
+
+def _string(body, key, required=False, max_len=MAX_QUERY_CHARS):
+    value = body.get(key)
+    if value is None:
+        if required:
+            raise ApiError(400, "missing_field", f"'{key}' is required")
+        return None
+    if not isinstance(value, str):
+        raise ApiError(400, "invalid_field", f"'{key}' must be a string")
+    value = " ".join(value.split())
+    if required and not value:
+        raise ApiError(400, "missing_field", f"'{key}' must not be empty")
+    if len(value) > max_len:
+        raise ApiError(400, "invalid_field", f"'{key}' must be at most {max_len} characters")
+    return value or None
+
+
+def _int(body, key, low, high, default=None):
+    value = body.get(key, default)
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+        raise ApiError(400, "invalid_field", f"'{key}' must be an integer from {low} to {high}")
+    return value
+
+
+def _choice(body, key, choices, default=None):
+    value = body.get(key, default)
+    if value is None:
+        return None
+    if value not in choices:
+        raise ApiError(400, "invalid_field", f"'{key}' must be one of: {', '.join(choices)}")
+    return value
+
+
+def _bool(body, key, default=False):
+    value = body.get(key, default)
+    if not isinstance(value, bool):
+        raise ApiError(400, "invalid_field", f"'{key}' must be true or false")
+    return value
+
+
+def _reject_unknown(body, allowed):
+    unknown = sorted(set(body) - set(allowed))
+    if unknown:
+        raise ApiError(400, "unknown_field", f"Unknown field(s): {', '.join(unknown)}")
+
+
+def _results_meta(result):
+    count = result.get("count", len(result.get("results", [])))
+    return {"found": count > 0, "count": count}
+
+
+# ---------------------------------------------------------------- handlers
+
+DS_FIELDS = ("query", "project_name", "variance", "motion", "density",
+             "tokens", "format", "include_preview", "lang", "direction")
+
+
+def _design_system_args(body):
+    return {
+        "query": _string(body, "query", required=True),
+        "project_name": _string(body, "project_name", max_len=MAX_NAME_CHARS),
+        "variance": _int(body, "variance", 1, 10),
+        "motion": _int(body, "motion", 1, 10),
+        "density": _int(body, "density", 1, 10),
+        "lang": _string(body, "lang", max_len=20),
+        "direction": _choice(body, "direction", ("ltr", "rtl")),
+    }
+
+
+def _generate(args):
+    return generate_design_system(
+        args["query"], args["project_name"], "markdown",
+        variance=args["variance"], motion=args["motion"], density=args["density"],
+        lang=args.get("lang"), direction=args.get("direction"),
+    )["design_system"]
+
+
+def _tokens_payload(ds, token_format):
+    tokens = build_design_tokens(ds)
+    out = {}
+    if token_format in ("dtcg", "both"):
+        out["dtcg"] = tokens
+    if token_format in ("css", "both"):
+        out["css"] = format_tokens_css(tokens)
+    return out
+
+
+def handle_design_system(body):
+    _reject_unknown(body, DS_FIELDS)
+    args = _design_system_args(body)
+    token_format = _choice(body, "tokens", TOKEN_FORMATS + ("both",))
+    text_format = _choice(body, "format", TEXT_FORMATS, default="json")
+    include_preview = _bool(body, "include_preview")
+
+    ds = _generate(args)
+    payload = {"query": args["query"], "design_system": ds}
+    if token_format:
+        payload["tokens"] = _tokens_payload(ds, token_format)
+    if text_format == "markdown":
+        payload["markdown"] = format_markdown(ds)
+    if include_preview:
+        payload["preview_html"] = format_preview_html(ds)
+    return payload
+
+
+def handle_tokens(body):
+    allowed = ("query", "project_name", "variance", "motion", "density", "format")
+    _reject_unknown(body, allowed)
+    args = _design_system_args({k: v for k, v in body.items() if k != "format"})
+    token_format = _choice(body, "format", TOKEN_FORMATS + ("both",), default="both")
+    return {"query": args["query"], "tokens": _tokens_payload(_generate(args), token_format)}
+
+
+def handle_search(body):
+    _reject_unknown(body, ("query", "domain", "max_results", "rtl"))
+    query = _string(body, "query", required=True)
+    domain = _choice(body, "domain", DOMAINS)
+    max_results = _int(body, "max_results", 1, MAX_RESULTS_LIMIT, default=DEFAULT_RESULTS)
+    rtl = body.get("rtl")
+    if rtl is True:
+        rtl = "all"
+    elif rtl is False:
+        rtl = None
+    elif rtl is not None and rtl not in RTL_LEVELS:
+        raise ApiError(400, "invalid_field", f"'rtl' must be true or one of: {', '.join(RTL_LEVELS)}")
+    try:
+        result = search(query, domain, max_results, rtl=rtl)
+    except ValueError as exc:
+        raise ApiError(400, "invalid_request", str(exc))
+    return {**_results_meta(result), **result}
+
+
+def handle_stack(body):
+    _reject_unknown(body, ("query", "stack", "max_results"))
+    query = _string(body, "query", required=True)
+    stack = _choice(body, "stack", STACKS)
+    if stack is None:
+        raise ApiError(400, "missing_field", "'stack' is required")
+    max_results = _int(body, "max_results", 1, MAX_RESULTS_LIMIT, default=DEFAULT_RESULTS)
+    result = search_stack(query, stack, max_results)
+    return {**_results_meta(result), **result}
+
+
+def handle_meta(_body=None):
+    return {
+        "api_version": API_VERSION,
+        "engine_commit": _engine_commit(),
+        "domains": DOMAINS,
+        "stacks": STACKS,
+        "rtl_levels": RTL_LEVELS,
+        "token_formats": list(TOKEN_FORMATS) + ["both"],
+        "dials": {"variance": [1, 10], "motion": [1, 10], "density": [1, 10]},
+        "limits": {"query_chars": MAX_QUERY_CHARS, "max_results": MAX_RESULTS_LIMIT,
+                   "body_bytes": MAX_BODY_BYTES},
+    }
+
+
+ROUTES = {
+    ("POST", "/design-system"): handle_design_system,
+    ("POST", "/tokens"): handle_tokens,
+    ("POST", "/search"): handle_search,
+    ("POST", "/stack"): handle_stack,
+    ("GET", "/meta"): handle_meta,
+}
+PUBLIC_PATHS = {"/health"}
+
+
+# ---------------------------------------------------------------- HTTP plumbing
+
+def _normalize_path(path):
+    path = "/" + path.strip("/")
+    for prefix in ("/api/index", "/api"):
+        if path == prefix:
+            return "/"
+        if path.startswith(prefix + "/"):
+            return path[len(prefix):]
+    return path
+
+
+def _authorized(environ):
+    keys = _csv_env("UIPRO_API_KEYS")
+    if not keys:
+        raise ApiError(503, "not_configured", "Service has no API keys configured")
+    supplied = environ.get("HTTP_X_API_KEY", "")
+    auth = environ.get("HTTP_AUTHORIZATION", "")
+    if not supplied and auth.lower().startswith("bearer "):
+        supplied = auth[7:].strip()
+    if not supplied:
+        return False
+    supplied_b = supplied.encode()
+    matched = False
+    for key in keys:  # compare against every key: constant time, no early exit
+        matched |= hmac.compare_digest(supplied_b, key.encode())
+    return matched
+
+
+def _cors_headers(environ):
+    origin = environ.get("HTTP_ORIGIN")
+    allowed = _csv_env("UIPRO_ALLOWED_ORIGINS")
+    if not origin or origin not in allowed:
+        return []
+    return [
+        ("Access-Control-Allow-Origin", origin),
+        ("Vary", "Origin"),
+        ("Access-Control-Allow-Methods", "GET, POST, OPTIONS"),
+        ("Access-Control-Allow-Headers", "Content-Type, Authorization, X-API-Key"),
+        ("Access-Control-Max-Age", "600"),
+    ]
+
+
+def _read_json(environ):
+    ctype = environ.get("CONTENT_TYPE", "")
+    if "application/json" not in ctype:
+        raise ApiError(415, "unsupported_media_type", "Content-Type must be application/json")
+    try:
+        length = int(environ.get("CONTENT_LENGTH") or 0)
+    except ValueError:
+        length = 0
+    if length > MAX_BODY_BYTES:
+        raise ApiError(413, "payload_too_large", f"Body must be at most {MAX_BODY_BYTES} bytes")
+    raw = environ["wsgi.input"].read(min(length, MAX_BODY_BYTES) if length else MAX_BODY_BYTES + 1)
+    if len(raw) > MAX_BODY_BYTES:
+        raise ApiError(413, "payload_too_large", f"Body must be at most {MAX_BODY_BYTES} bytes")
+    try:
+        body = json.loads(raw or b"{}")
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise ApiError(400, "invalid_json", "Body is not valid JSON")
+    if not isinstance(body, dict):
+        raise ApiError(400, "invalid_json", "Body must be a JSON object")
+    return body
+
+
+def app(environ, start_response):
+    request_id = environ.get("HTTP_X_VERCEL_ID") or uuid.uuid4().hex[:16]
+    started = time.perf_counter()
+    method = environ.get("REQUEST_METHOD", "GET").upper()
+    path = _normalize_path(environ.get("PATH_INFO", "/"))
+    headers = [("Content-Type", "application/json; charset=utf-8"),
+               ("Cache-Control", "no-store"),
+               ("X-Content-Type-Options", "nosniff"),
+               ("X-Request-Id", request_id)] + _cors_headers(environ)
+
+    def respond(status, payload=None):
+        elapsed = f"{(time.perf_counter() - started) * 1000:.1f}"
+        out = headers + [("Server-Timing", f"app;dur={elapsed}")]
+        if payload is None:
+            start_response(STATUS_TEXT[status], out)
+            return [b""]
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        start_response(STATUS_TEXT[status], out + [("Content-Length", str(len(data)))])
+        return [data]
+
+    try:
+        if method == "OPTIONS":
+            return respond(204)
+        if path in PUBLIC_PATHS:
+            if method != "GET":
+                raise ApiError(405, "method_not_allowed", "Use GET")
+            return respond(200, {"status": "ok", "api_version": API_VERSION,
+                                 "engine_commit": _engine_commit()})
+        known_paths = {p for (_, p) in ROUTES}
+        if path not in known_paths:
+            raise ApiError(404, "not_found", f"No endpoint at {path}")
+        handler = ROUTES.get((method, path))
+        if handler is None:
+            raise ApiError(405, "method_not_allowed", f"Method {method} not allowed here")
+        if not _authorized(environ):
+            raise ApiError(401, "unauthorized", "Missing or invalid API key")
+        body = _read_json(environ) if method == "POST" else None
+        return respond(200, {"request_id": request_id, **handler(body)})
+    except ApiError as err:
+        return respond(err.status, {"request_id": request_id,
+                                    "error": {"code": err.code, "message": err.message}})
+    except Exception:  # never leak internals to callers
+        print(f"[{request_id}] {method} {path}\n{traceback.format_exc()}", file=sys.stderr)
+        return respond(500, {"request_id": request_id,
+                             "error": {"code": "internal_error",
+                                       "message": "Unexpected error; quote the request_id"}})
+
+
+if __name__ == "__main__":  # local run: python -m service.app
+    from wsgiref.simple_server import make_server
+    port = int(os.environ.get("PORT", "8787"))
+    print(f"UI/UX Pro Max API on http://127.0.0.1:{port}/api/health")
+    make_server("127.0.0.1", port, app).serve_forever()
