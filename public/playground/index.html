@@ -60,6 +60,9 @@
   [role=tablist] { display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin-bottom: 20px; overflow-x: auto; }
   [role=tab] { background: none; border: 0; border-bottom: 3px solid transparent; border-radius: 0; color: var(--muted); }
   [role=tab][aria-selected=true] { color: var(--fg); border-bottom-color: var(--primary); }
+  .notice { border-radius: 8px; padding: 12px 14px; margin: 16px 0; border: 1px solid var(--border); background: var(--surface-2); }
+  .notice.warn { background: #fffbeb; color: #78350f; border-color: #fcd34d; }
+  @media (prefers-color-scheme: dark) { .notice.warn { background: #3a2a05; color: #fde68a; border-color: #a16207; } }
   .alert { border-radius: 8px; padding: 12px 14px; background: var(--danger-bg); color: var(--danger); margin-top: 16px; }
   .alert code { color: inherit; }
   .swatches { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(120px, 40%), 1fr)); gap: 12px; }
@@ -133,10 +136,13 @@
           <div>
             <label for="ds-query">Describe the product</label>
             <textarea id="ds-query" maxlength="200" required aria-describedby="ds-query-hint">bilingual news publication, editorial, trustworthy</textarea>
-            <div class="hint" id="ds-query-hint">Product type + industry + 2–3 mood words. Max 200 characters.</div>
+            <div class="hint" id="ds-query-hint">English or Romanian. Say what the business is plus 2–3 mood words, e.g. "pensiune la munte, rustică și caldă". Max 200 characters.</div>
           </div>
           <div>
-            <label for="ds-name">Project name (optional)</label>
+            <label for="ds-type">Product type</label>
+            <select id="ds-type" aria-describedby="ds-type-hint"><option value="">Auto-detect from my description</option></select>
+            <div class="hint" id="ds-type-hint">Pick one to force an exact match. The full list loads after your key is accepted.</div>
+            <label for="ds-name" style="margin-top:16px">Project name (optional)</label>
             <input id="ds-name" type="text" maxlength="80" autocomplete="off">
           </div>
         </div>
@@ -268,9 +274,15 @@
     const meta = await api("meta");
     fillOptions($("s-domain"), [""].concat(meta.domains), v => v ? v : "Auto-detect");
     fillOptions($("k-stack"), meta.stacks);
+    if (Array.isArray(meta.product_types)) {
+      const keep = $("ds-type").value;
+      fillOptions($("ds-type"), [""].concat(meta.product_types.slice().sort((a, b) => a.localeCompare(b))), v => v || "Auto-detect from my description");
+      $("ds-type").value = keep;
+    }
     $("k-stack").value = meta.stacks.includes("nextjs") ? "nextjs" : meta.stacks[0];
     if (announce) $("key-status").textContent = "Key accepted. " + meta.domains.length + " search areas and " + meta.stacks.length + " stacks available.";
   }
+  if (keyInput.value.trim()) loadMeta(false).catch(() => {});
   $("key-check").addEventListener("click", () => {
     $("key-status").textContent = "";
     run($("key-check"), $("key-status"), $("key-status"), () => loadMeta(true));
@@ -343,6 +355,18 @@
   function renderDesignSystem(data) {
     const ds = data.design_system;
     const out = [];
+    const m = data.match || {};
+    const notices = {
+      selected: ["notice", "Product type: " + m.product_type + " (your choice)."],
+      recognized: ["notice", "Recognised product type: " + m.product_type + (m.matched_terms && m.matched_terms.length ? " — from \u201c" + m.matched_terms.join("\u201d, \u201c") + "\u201d." : ".")],
+      engine: ["notice", "Product type found by the engine: " + m.product_type + "."],
+      generic: ["notice warn", "Your description didn't match a product type, so this is the generic default design. Name the business more clearly (e.g. \u201conline clothing shop\u201d, \u201cmagazin online de haine\u201d) or pick a Product type above."],
+    };
+    if (notices[m.method]) {
+      const [cls, text] = notices[m.method];
+      const extra = m.translated_moods && m.translated_moods.length ? " Mood words used: " + m.translated_moods.join(", ") + "." : "";
+      out.push(el("p", { class: cls, role: m.method === "generic" ? "alert" : null }, text + extra));
+    }
     out.push(el("div", { class: "card" },
       el("h2", {}, ds.style && ds.style.name ? ds.style.name : "Design system"),
       el("p", { class: "muted" }, [ds.category, ds.pattern && ds.pattern.name, ds.color_mode ? ds.color_mode + " mode" : null].filter(Boolean).join(" · ")),
@@ -416,6 +440,7 @@
     if (!query) { showError($("ds-error"), Object.assign(new Error("Describe the product first."), { focus: $("ds-query") })); return; }
     const body = { query, tokens: "css", include_preview: $("ds-preview").checked };
     const name = $("ds-name").value.trim(); if (name) body.project_name = name;
+    if ($("ds-type").value) body.product_type = $("ds-type").value;
     for (const dial of ["variance", "motion", "density"]) { const v = $("ds-" + dial).value; if (v) body[dial] = Number(v); }
     run($("ds-go"), $("ds-error"), $("ds-out"), async () => { $("ds-out").replaceChildren(...renderDesignSystem(await api("design-system", body))); });
   });

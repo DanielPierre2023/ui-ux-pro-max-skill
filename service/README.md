@@ -69,12 +69,13 @@ All responses are JSON and include `request_id`. Errors look like `{"request_id"
 Liveness check → `{"status":"ok","api_version":"1.0.0","engine_commit":"<git sha>"}`
 
 ### `GET /api/meta`
-Lists domains, stacks, RTL levels, dial ranges and limits. Builders can use it to fill dropdowns.
+Lists `product_types` (all 194), `brief_languages`, domains, stacks, RTL levels, dial ranges and limits. Builders can use it to fill dropdowns.
 
 ### `POST /api/design-system`
 | Field | Type | Notes |
 |---|---|---|
-| `query` | string, **required** | Product + industry + 2–3 keywords, max 200 chars |
+| `query` | string, **required** | What the business is + 2–3 mood words, **English or Romanian**, max 200 chars |
+| `product_type` | string | Exact product type from `GET /api/meta` → `product_types` (194). Forces the match |
 | `project_name` | string | Shown in markdown/preview |
 | `variance` | 1–10 | 1 = centered/minimal, 10 = bold/asymmetric |
 | `motion` | 1–10 | Higher attaches a richer GSAP animation snippet |
@@ -84,10 +85,23 @@ Lists domains, stacks, RTL levels, dial ranges and limits. Builders can use it t
 | `include_preview` | boolean | Adds `preview_html`, a self-contained preview page |
 | `lang`, `direction` | string, `ltr`/`rtl` | Preview language and text direction |
 
-Returns `design_system` with `pattern`, `style`, `colors`, `typography`, `key_effects`, `anti_patterns`, `spacing_scale`, `motion_snippet`, `dials` and the reasoning metadata.
+Returns `match` and `design_system`.
+
+`match` tells you how the product type was chosen. **Always check it**, because a `generic` result means the brief wasn't understood:
+
+| `match.method` | Meaning |
+|---|---|
+| `selected` | You passed `product_type` |
+| `recognized` | The built-in EN/RO product finder recognised it (`matched_terms` shows which words) |
+| `engine` | The engine's own matcher found it |
+| `generic` | Nothing matched; the result is the engine's generic default design. Ask the user for a clearer brief or a product type |
+
+`match.translated_moods` lists Romanian mood words translated for the style engine (e.g. *elegant, cald → warm*).
+
+`design_system` has `pattern`, `style`, `colors`, `typography`, `key_effects`, `anti_patterns`, `spacing_scale`, `motion_snippet`, `dials` and the reasoning metadata.
 
 ### `POST /api/tokens`
-`{query, project_name?, variance?, motion?, density?, format?: "css"|"dtcg"|"both"}` → `{"tokens": {...}}`. Default `both`.
+`{query, product_type?, project_name?, variance?, motion?, density?, format?: "css"|"dtcg"|"both"}` → `{"tokens": {...}}`. Default `both`.
 
 ### `POST /api/search`
 `{query, domain?, max_results? (1–20, default 3), rtl?: true|"full"|"partial"|"caveats"}`
@@ -100,6 +114,15 @@ Domains: `style, color, typography, google-fonts, product, landing, ux, icons, c
 Body ≤ 8 KB · `query` ≤ 200 chars · unknown fields are rejected (typos fail loudly) · `Cache-Control: no-store`.
 
 ---
+
+## Product finder (English + Romanian)
+
+The engine's own product matcher is strict, so short briefs ("restaurant") and any non-English text used to fall back to one generic design. `service/product_finder.py` fixes that before the engine runs:
+
+- ~70 common business types with English and Romanian phrases. Diacritics are optional (ș = ş = s), and Romanian word endings are handled (`restaurant*` matches *restaurantul*).
+- Romanian mood words are translated to the English terms the style data uses.
+- If upstream ever renames a product type, the service refuses to start (import-time check) instead of silently mis-matching. Fix the name in `ALIASES`.
+- To add a language or a business type, extend `ALIASES` / `MOODS_RO`, then add a test case.
 
 ## Keeping it up to date
 

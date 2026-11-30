@@ -20,6 +20,8 @@ Configuration (environment variables, set in the Vercel dashboard):
 
 import hmac
 import json
+import threading
+from contextlib import contextmanager
 import os
 import sys
 import time
@@ -38,7 +40,38 @@ from design_system import (  # noqa: E402
 )
 from preview import format_preview_html  # noqa: E402
 
-API_VERSION = "1.0.0"
+import design_system as _engine  # noqa: E402
+from service.product_finder import PRODUCT_TYPES, resolve  # noqa: E402
+
+# The engine picks the product type from a single search(query, "product")
+# call, and style, colors and fonts all follow from it. Words like "modern"
+# can pull that search to a different product, so when the product type is
+# known (chosen or recognised) we pin that one lookup to the exact type name
+# (all 194 names self-match). The engine files stay untouched, so upstream
+# "Sync fork" keeps working. The lock keeps the swap private to one request.
+_ENGINE_LOCK = threading.Lock()
+
+
+@contextmanager
+def _engine_with_product(product_type):
+    with _ENGINE_LOCK:
+        if not product_type:
+            yield
+            return
+        original = _engine.search
+
+        def pinned(query, domain=None, *args, **kwargs):
+            if domain == "product":
+                return original(product_type, "product", *args, **kwargs)
+            return original(query, domain, *args, **kwargs)
+
+        _engine.search = pinned
+        try:
+            yield
+        finally:
+            _engine.search = original
+
+API_VERSION = "1.1.0"
 MAX_BODY_BYTES = 8 * 1024
 MAX_QUERY_CHARS = 200
 MAX_NAME_CHARS = 80
@@ -120,6 +153,16 @@ def _bool(body, key, default=False):
     return value
 
 
+def _product_type(body):
+    value = body.get("product_type")
+    if value in (None, ""):
+        return None
+    if value not in PRODUCT_TYPES:
+        raise ApiError(400, "invalid_field",
+                       "'product_type' must be one of the names listed in GET /api/meta (product_types)")
+    return value
+
+
 def _reject_unknown(body, allowed):
     unknown = sorted(set(body) - set(allowed))
     if unknown:
@@ -133,13 +176,14 @@ def _results_meta(result):
 
 # ---------------------------------------------------------------- handlers
 
-DS_FIELDS = ("query", "project_name", "variance", "motion", "density",
+DS_FIELDS = ("query", "product_type", "project_name", "variance", "motion", "density",
              "tokens", "format", "include_preview", "lang", "direction")
 
 
 def _design_system_args(body):
     return {
         "query": _string(body, "query", required=True),
+        "product_type": _product_type(body),
         "project_name": _string(body, "project_name", max_len=MAX_NAME_CHARS),
         "variance": _int(body, "variance", 1, 10),
         "motion": _int(body, "motion", 1, 10),
@@ -150,11 +194,29 @@ def _design_system_args(body):
 
 
 def _generate(args):
-    return generate_design_system(
-        args["query"], args["project_name"], "markdown",
-        variance=args["variance"], motion=args["motion"], density=args["density"],
-        lang=args.get("lang"), direction=args.get("direction"),
-    )["design_system"]
+    """Resolve the product type (EN/RO finder or explicit choice), then run the engine.
+
+    Returns (design_system, match). match.method is one of:
+      selected   - caller passed product_type
+      recognized - the EN/RO product finder recognised it from the brief
+      engine     - the engine's own matcher found it
+      generic    - nothing matched; the engine used its generic fallback profile
+    """
+    engine_query, match = resolve(args["query"], args.get("product_type"))
+    with _engine_with_product(match["product_type"]):
+        ds = generate_design_system(
+            engine_query, args["project_name"] or args["query"][:MAX_NAME_CHARS], "markdown",
+            variance=args["variance"], motion=args["motion"], density=args["density"],
+            lang=args.get("lang"), direction=args.get("direction"),
+        )["design_system"]
+    category = ds.get("category")
+    if match["method"] == "engine":
+        if category and category != "General":
+            match["product_type"] = category
+        else:
+            match["method"] = "generic"
+    match["category"] = category
+    return ds, match
 
 
 def _tokens_payload(ds, token_format):
@@ -174,8 +236,8 @@ def handle_design_system(body):
     text_format = _choice(body, "format", TEXT_FORMATS, default="json")
     include_preview = _bool(body, "include_preview")
 
-    ds = _generate(args)
-    payload = {"query": args["query"], "design_system": ds}
+    ds, match = _generate(args)
+    payload = {"query": args["query"], "match": match, "design_system": ds}
     if token_format:
         payload["tokens"] = _tokens_payload(ds, token_format)
     if text_format == "markdown":
@@ -186,11 +248,12 @@ def handle_design_system(body):
 
 
 def handle_tokens(body):
-    allowed = ("query", "project_name", "variance", "motion", "density", "format")
+    allowed = ("query", "product_type", "project_name", "variance", "motion", "density", "format")
     _reject_unknown(body, allowed)
     args = _design_system_args({k: v for k, v in body.items() if k != "format"})
     token_format = _choice(body, "format", TOKEN_FORMATS + ("both",), default="both")
-    return {"query": args["query"], "tokens": _tokens_payload(_generate(args), token_format)}
+    ds, match = _generate(args)
+    return {"query": args["query"], "match": match, "tokens": _tokens_payload(ds, token_format)}
 
 
 def handle_search(body):
@@ -229,6 +292,8 @@ def handle_meta(_body=None):
         "engine_commit": _engine_commit(),
         "domains": DOMAINS,
         "stacks": STACKS,
+        "product_types": PRODUCT_TYPES,
+        "brief_languages": ["en", "ro"],
         "rtl_levels": RTL_LEVELS,
         "token_formats": list(TOKEN_FORMATS) + ["both"],
         "dials": {"variance": [1, 10], "motion": [1, 10], "density": [1, 10]},

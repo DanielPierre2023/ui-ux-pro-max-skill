@@ -146,6 +146,84 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(call("GET", "/api/index/meta")[0], 200)
         self.assertEqual(call("GET", "/meta")[0], 200)
 
+    # -- product finder (EN/RO) and match reporting
+    def test_short_english_brief_is_recognized(self):
+        status, _, body = call("POST", "/api/design-system", {"query": "restaurant"})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["match"]["method"], "recognized")
+        self.assertEqual(body["match"]["product_type"], "Restaurant/Food Service")
+        self.assertEqual(body["design_system"]["category"], "Restaurant/Food Service")
+
+    def test_romanian_brief_is_recognized_with_moods(self):
+        status, _, body = call("POST", "/api/design-system",
+                               {"query": "pensiune la munte, rustică și caldă"})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["match"]["product_type"], "Hotel/Hospitality")
+        self.assertIn("rustic", body["match"]["translated_moods"])
+        self.assertIn("warm", body["match"]["translated_moods"])
+
+    def test_diacritics_optional(self):
+        a = call("POST", "/api/design-system", {"query": "site de știri"})[2]["match"]["product_type"]
+        b = call("POST", "/api/design-system", {"query": "site de stiri"})[2]["match"]["product_type"]
+        c = call("POST", "/api/design-system", {"query": "site de ştiri"})[2]["match"]["product_type"]
+        self.assertEqual({a, b, c}, {"News/Media Platform"})
+
+    def test_explicit_product_type_wins(self):
+        status, _, body = call("POST", "/api/design-system",
+                               {"query": "something nice", "product_type": "Dental Practice"})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["match"]["method"], "selected")
+        self.assertEqual(body["design_system"]["category"], "Dental Practice")
+
+    def test_unknown_product_type_rejected(self):
+        self.assertEqual(call("POST", "/api/design-system", {"query": "a", "product_type": "Nope"})[0], 400)
+
+    def test_generic_fallback_is_reported(self):
+        status, _, body = call("POST", "/api/design-system", {"query": "test"})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["match"]["method"], "generic")
+        self.assertIsNone(body["match"]["product_type"])
+
+    def test_different_briefs_give_different_designs(self):
+        seen = set()
+        for q in ("restaurant", "magazin online de haine", "cabinet stomatologic", "fitness gym", "law firm"):
+            ds = call("POST", "/api/design-system", {"query": q})[2]["design_system"]
+            seen.add((ds["category"], ds["colors"]["primary"], ds["typography"]["heading"]))
+        self.assertEqual(len(seen), 5)
+
+    def test_everyday_romanian_words_do_not_false_match(self):
+        for q in ("ai ceva pentru mine", "vin mâine", "sigur că da"):
+            self.assertEqual(call("POST", "/api/design-system", {"query": q})[2]["match"]["method"] in ("engine", "generic"), True, q)
+
+    def test_meta_lists_product_types(self):
+        body = call("GET", "/api/meta")[2]
+        self.assertEqual(len(body["product_types"]), 194)
+        self.assertEqual(body["brief_languages"], ["en", "ro"])
+
+    def test_tokens_endpoint_reports_match(self):
+        body = call("POST", "/api/tokens", {"query": "magazin online de lux", "format": "css"})[2]
+        self.assertEqual(body["match"]["product_type"], "E-commerce Luxury")
+
+    def test_recognized_type_is_binding_even_with_mood_words(self):
+        # "modern" used to pull the engine's own product search to SaaS
+        for q, expected in (("magazin online de haine, modern", "E-commerce"),
+                            ("modern restaurant", "Restaurant/Food Service"),
+                            ("elegant dental clinic", "Dental Practice")):
+            body = call("POST", "/api/design-system", {"query": q})[2]
+            self.assertEqual(body["design_system"]["category"], expected, q)
+
+    def test_every_product_type_can_be_selected(self):
+        from service.product_finder import PRODUCT_TYPES
+        for ptype in PRODUCT_TYPES:
+            body = call("POST", "/api/design-system", {"query": "website", "product_type": ptype})[2]
+            self.assertEqual(body["design_system"]["category"], ptype)
+
+    def test_engine_search_restored_after_request(self):
+        import design_system
+        before = design_system.search
+        call("POST", "/api/design-system", {"query": "restaurant"})
+        self.assertIs(design_system.search, before)
+
 
 if __name__ == "__main__":
     unittest.main()
