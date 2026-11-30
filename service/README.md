@@ -76,6 +76,8 @@ Lists `product_types` (all 194), `brief_languages`, domains, stacks, RTL levels,
 |---|---|---|
 | `query` | string, **required** | What the business is + 2–3 mood words, **English or Romanian**, max 200 chars |
 | `product_type` | string | Exact product type from `GET /api/meta` → `product_types` (194). Forces the match |
+| `brand_colors` | 1–3 strings | Your colors: hex (`#002B7F`) or names in EN/RO (`navy`, `roșu`, `albastru închis`). **Always win** |
+| `palette` | string | Name of a curated palette from `design.palette_options` (e.g. `"Supper Club"`) |
 | `project_name` | string | Shown in markdown/preview |
 | `variance` | 1–10 | 1 = centered/minimal, 10 = bold/asymmetric |
 | `motion` | 1–10 | Higher attaches a richer GSAP animation snippet |
@@ -85,7 +87,19 @@ Lists `product_types` (all 194), `brief_languages`, domains, stacks, RTL levels,
 | `include_preview` | boolean | Adds `preview_html`, a self-contained preview page |
 | `lang`, `direction` | string, `ltr`/`rtl` | Preview language and text direction |
 
-Returns `match` and `design_system`.
+Returns `match`, `design` and `design_system`.
+
+`design` describes the colors and fonts used:
+
+| Field | Meaning |
+|---|---|
+| `palette_source` | `user` (your colors) or `curated` |
+| `family` / `family_label` | Category family (31 families cover all 194 product types) |
+| `palette_name`, `mode` | Chosen palette and `light`/`dark` |
+| `user_colors`, `user_color_terms`, `flag` | Colors read from `brand_colors` or the brief, and what they came from |
+| `avoided_colors` | Colors you excluded ("no pink", "fără roz") |
+| `contrast` | WCAG contrast ratios of every text pair (all ≥ 4.5) |
+| `palette_options`, `font_options` | The family's alternatives, ready to show as choices |
 
 `match` tells you how the product type was chosen. **Always check it**, because a `generic` result means the brief wasn't understood:
 
@@ -123,6 +137,18 @@ The engine's own product matcher is strict, so short briefs ("restaurant") and a
 - Romanian mood words are translated to the English terms the style data uses.
 - If upstream ever renames a product type, the service refuses to start (import-time check) instead of silently mis-matching. Fix the name in `ALIASES`.
 - To add a language or a business type, extend `ALIASES` / `MOODS_RO`, then add a test case.
+
+## Colors and fonts
+
+**Your colors always win.** They come from `brand_colors` or from the brief:
+- hex codes: `#002B7F`
+- color names, English and Romanian, with light/dark variants: *navy, albastru închis, bleumarin, verde deschis, bordo, auriu…*
+- flags: *"Romanian flag colors"*, *"culorile drapelului"*, *"tricolor"*, *"steagul Germaniei"*, *"Cyprus flag"*. Romania uses the official digital values (#002B7F / #FCD116 / #CE1126); 17 flags are supported.
+- exclusions: *"no pink"*, *"fără roz"*, *"nu vreau mov"*
+
+Up to three colors become primary, secondary and accent. Background, text, cards, borders and hover colors are derived and **contrast-checked** to WCAG AA (text is corrected automatically if a color is too light or too dark).
+
+**Otherwise a curated palette is used** (`service/palettes.py`): 31 category families, 97 palettes and 93 font pairings, based on industry color conventions, 2026 web color direction and accessibility guidance. Mood words pick the variant (*elegant, dark, playful, rustic, calm…*, also in Romanian). All fonts are Google Fonts and were verified to load with the requested weights and the Latin Extended subset (ș ț ă î â).
 
 ## Keeping it up to date
 

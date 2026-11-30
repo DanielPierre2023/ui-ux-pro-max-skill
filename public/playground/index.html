@@ -63,6 +63,17 @@
   .notice { border-radius: 8px; padding: 12px 14px; margin: 16px 0; border: 1px solid var(--border); background: var(--surface-2); }
   .notice.warn { background: #fffbeb; color: #78350f; border-color: #fcd34d; }
   @media (prefers-color-scheme: dark) { .notice.warn { background: #3a2a05; color: #fde68a; border-color: #a16207; } }
+  .palette-opts { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(180px, 100%), 1fr)); gap: 12px; }
+  .palette-opt { text-align: left; padding: 10px; font-weight: 400; background: var(--surface); }
+  .palette-opt[aria-pressed=true] { outline: 3px solid var(--primary); outline-offset: 1px; }
+  .palette-opt .chips { display: flex; height: 28px; border-radius: 6px; overflow: hidden; margin-bottom: 8px; border: 1px solid var(--border); }
+  .palette-opt .chips span { flex: 1; }
+  .palette-opt strong { display: block; font-size: .875rem; }
+  .palette-opt small { color: var(--muted); }
+  .badges { display: flex; flex-wrap: wrap; gap: 8px; list-style: none; padding: 0; margin: 8px 0 0; }
+  .badges li { border: 1px solid var(--border); border-radius: 999px; padding: 2px 10px; font-size: .8125rem; background: var(--surface); }
+  .badges li.fail { border-color: var(--danger); color: var(--danger); }
+  .mini { display: inline-block; width: 14px; height: 14px; border-radius: 3px; border: 1px solid var(--border); vertical-align: -2px; margin-right: 4px; }
   .alert { border-radius: 8px; padding: 12px 14px; background: var(--danger-bg); color: var(--danger); margin-top: 16px; }
   .alert code { color: inherit; }
   .swatches { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(120px, 40%), 1fr)); gap: 12px; }
@@ -142,6 +153,9 @@
             <label for="ds-type">Product type</label>
             <select id="ds-type" aria-describedby="ds-type-hint"><option value="">Auto-detect from my description</option></select>
             <div class="hint" id="ds-type-hint">Pick one to force an exact match. The full list loads after your key is accepted.</div>
+            <label for="ds-colors" style="margin-top:16px">Brand colors (optional)</label>
+            <input id="ds-colors" type="text" maxlength="80" autocomplete="off" aria-describedby="ds-colors-hint" placeholder="e.g. navy, auriu  or  #002B7F, #FCD116">
+            <div class="hint" id="ds-colors-hint">Up to 3 colors: hex codes or names in English/Romanian. You can also write colors or a flag in the description ("culorile drapelului"). Your colors always win.</div>
             <label for="ds-name" style="margin-top:16px">Project name (optional)</label>
             <input id="ds-name" type="text" maxlength="80" autocomplete="off">
           </div>
@@ -193,6 +207,7 @@
   "use strict";
   const $ = (id) => document.getElementById(id);
   const KEY_STORE = "uipro_playground_key";
+  let selectedPalette = null;
   const DOMAINS = ["style","color","typography","google-fonts","product","landing","ux","icons","chart","gsap","react","web"];
   const STACKS = ["react","nextjs","vue","svelte","astro","nuxtjs","nuxt-ui","angular","laravel","html-tailwind","shadcn","threejs","react-native","flutter","swiftui","jetpack-compose","javafx","wpf","winui","avalonia","uno","uwp","pyside6-qss"];
 
@@ -203,7 +218,7 @@
       if (v == null || v === false) continue;
       if (k === "class") n.className = v; else if (k === "text") n.textContent = v; else n.setAttribute(k, v === true ? "" : v);
     }
-    for (const kid of kids.flat()) if (kid != null) n.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+    for (const kid of kids.flat(Infinity)) if (kid != null) n.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
     return n;
   }
   const fillOptions = (select, values, labelFn) => { select.replaceChildren(...values.map(v => el("option", { value: v }, labelFn ? labelFn(v) : v))); };
@@ -367,6 +382,36 @@
       const extra = m.translated_moods && m.translated_moods.length ? " Mood words used: " + m.translated_moods.join(", ") + "." : "";
       out.push(el("p", { class: cls, role: m.method === "generic" ? "alert" : null }, text + extra));
     }
+    const dz = data.design;
+    if (dz) {
+      const chip = (hex) => el("span", { class: "mini", style: "background:" + hex, "aria-hidden": "true" });
+      let text;
+      if (dz.palette_source === "user") {
+        const what = dz.flag ? "the " + dz.flag.replace(/^\w/, c => c.toUpperCase()) + " flag" : (dz.user_color_terms && dz.user_color_terms.length ? dz.user_color_terms.join(", ") : "your brand colors");
+        text = el("p", { class: "notice" }, "Using your colors (" + what + "): ", dz.user_colors.map(h => [chip(h), h + " "]), "Backgrounds, text and borders were derived from them and checked for contrast.");
+      } else {
+        text = el("p", { class: "notice" }, "Curated palette \u201c" + dz.palette_name + "\u201d for " + dz.family_label + (dz.moods && dz.moods.length ? " (matched to: " + dz.moods.join(", ") + ")" : "") + ". Pick another below, or enter your own brand colors.");
+      }
+      out.push(text);
+      if (dz.avoided_colors && dz.avoided_colors.length) out.push(el("p", { class: "notice" }, "Avoided as you asked: ", dz.avoided_colors.map(h => [chip(h), h + " "])));
+      const labels = { text_on_background: "Text", text_on_card: "Card text", muted_text: "Muted text", on_primary: "On primary", on_secondary: "On secondary", on_accent: "On accent" };
+      out.push(el("div", { class: "card" }, el("h2", {}, "Accessibility check"),
+        el("p", { class: "hint" }, "WCAG 2.2 AA needs at least 4.5:1 for normal text."),
+        el("ul", { class: "badges" }, Object.entries(dz.contrast).map(([k, v]) =>
+          el("li", { class: v >= 4.5 ? "" : "fail" }, (labels[k] || k) + " " + v.toFixed(1) + ":1 " + (v >= 4.5 ? "\u2713" : "\u2717"))))));
+      if (dz.palette_options && dz.palette_options.length) {
+        out.push(el("div", { class: "card" }, el("h2", {}, "Other palettes for " + dz.family_label),
+          el("p", { class: "hint" }, "Select one to regenerate the design with it."),
+          el("div", { class: "palette-opts" }, dz.palette_options.map(o => {
+            const c = o.colors;
+            const b = el("button", { type: "button", class: "palette-opt", "aria-pressed": String(dz.palette_source === "curated" && o.name === dz.palette_name) },
+              el("div", { class: "chips", "aria-hidden": "true" }, [c.primary, c.secondary, c.accent, c.background].map(h => el("span", { style: "background:" + h }))),
+              el("strong", {}, o.name), el("small", {}, o.mode + " · " + o.tags.slice(0, 3).join(", ")));
+            b.addEventListener("click", () => { $("ds-colors").value = ""; selectedPalette = o.name; $("form-ds").requestSubmit(); });
+            return b;
+          }))));
+      }
+    }
     out.push(el("div", { class: "card" },
       el("h2", {}, ds.style && ds.style.name ? ds.style.name : "Design system"),
       el("p", { class: "muted" }, [ds.category, ds.pattern && ds.pattern.name, ds.color_mode ? ds.color_mode + " mode" : null].filter(Boolean).join(" · ")),
@@ -441,6 +486,10 @@
     const body = { query, tokens: "css", include_preview: $("ds-preview").checked };
     const name = $("ds-name").value.trim(); if (name) body.project_name = name;
     if ($("ds-type").value) body.product_type = $("ds-type").value;
+    const bc = $("ds-colors").value.split(/[,;]/).map(v => v.trim()).filter(Boolean);
+    if (bc.length) body.brand_colors = bc;
+    else if (selectedPalette) body.palette = selectedPalette;
+    selectedPalette = null;
     for (const dial of ["variance", "motion", "density"]) { const v = $("ds-" + dial).value; if (v) body[dial] = Number(v); }
     run($("ds-go"), $("ds-error"), $("ds-out"), async () => { $("ds-out").replaceChildren(...renderDesignSystem(await api("design-system", body))); });
   });

@@ -224,6 +224,110 @@ class ApiTests(unittest.TestCase):
         call("POST", "/api/design-system", {"query": "restaurant"})
         self.assertIs(design_system.search, before)
 
+    # -- curated palettes, user colors, flags
+    def _ds(self, body):
+        status, _, data = call("POST", "/api/design-system", body)
+        self.assertEqual(status, 200, data)
+        return data
+
+    def test_romanian_flag_in_english_and_romanian(self):
+        for q in ("news site with the colors of the Romanian flag", "site de știri în culorile drapelului",
+                  "tricolor", "steagul României pentru un ziar"):
+            d = self._ds({"query": q})
+            c = d["design_system"]["colors"]
+            self.assertEqual(d["design"]["palette_source"], "user", q)
+            self.assertEqual(d["design"]["flag"], "romania", q)
+            self.assertEqual((c["primary"], c["secondary"], c["accent"]), ("#002B7F", "#FCD116", "#CE1126"), q)
+
+    def test_flag_colors_flow_into_tokens_and_preview(self):
+        d = self._ds({"query": "Romanian flag colors news", "tokens": "css", "include_preview": True})
+        self.assertIn("#002B7F", d["tokens"]["css"].upper())
+        self.assertIn("#002B7F", d["preview_html"].upper())
+
+    def test_no_false_flag_from_everyday_words(self):
+        for q in ("restaurant românesc tradițional cu culori calde", "eu vreau un site pentru restaurant"):
+            self.assertEqual(self._ds({"query": q})["design"]["palette_source"], "curated", q)
+
+    def test_color_names_in_romanian(self):
+        d = self._ds({"query": "firmă de avocatură, albastru închis și auriu"})
+        c = d["design_system"]["colors"]
+        self.assertEqual((c["primary"], c["secondary"]), ("#1E3A8A", "#C9A227"))
+
+    def test_hex_codes_in_brief(self):
+        c = self._ds({"query": "shop with #0f766e and #f59e0b"})["design_system"]["colors"]
+        self.assertEqual((c["primary"], c["secondary"]), ("#0F766E", "#F59E0B"))
+
+    def test_brand_colors_field_wins_over_brief(self):
+        d = self._ds({"query": "pink beauty salon", "brand_colors": ["navy", "#C9A227"]})
+        self.assertEqual(d["design_system"]["colors"]["primary"], "#1E3A8A")
+        self.assertEqual(d["design"]["user_colors"], ["#1E3A8A", "#C9A227"])
+
+    def test_brand_colors_validation(self):
+        self.assertEqual(call("POST", "/api/design-system", {"query": "a", "brand_colors": ["blurple"]})[0], 400)
+        self.assertEqual(call("POST", "/api/design-system", {"query": "a", "brand_colors": ["red"] * 4})[0], 400)
+        self.assertEqual(call("POST", "/api/design-system", {"query": "a", "brand_colors": 5})[0], 400)
+
+    def test_avoided_color_is_respected(self):
+        d = self._ds({"query": "beauty salon, romantic, fără roz"})
+        self.assertIn("#EC4899", d["design"]["avoided_colors"])
+        self.assertNotEqual(d["design"]["palette_name"], "Rose Quartz")
+
+    def test_curated_palette_per_category(self):
+        expect = {"law firm": "legal_professional", "restaurant": "restaurant_food",
+                  "kids learning app": "kids_family", "gym": "fitness_sport",
+                  "site de știri": "news_editorial", "pensiune la munte": "hospitality_travel"}
+        for q, fam in expect.items():
+            d = self._ds({"query": q})
+            self.assertEqual(d["design"]["family"], fam, q)
+            self.assertEqual(d["design"]["palette_source"], "curated", q)
+            self.assertGreaterEqual(len(d["design"]["palette_options"]), 3, q)
+
+    def test_mood_words_pick_palette_variant(self):
+        light = self._ds({"query": "restaurant"})["design"]
+        dark = self._ds({"query": "restaurant, dark and elegant"})["design"]
+        self.assertEqual(light["mode"], "light")
+        self.assertEqual(dark["mode"], "dark")
+
+    def test_every_product_type_has_a_family(self):
+        from service.palettes import PRODUCT_FAMILY, FAMILIES
+        from service.product_finder import PRODUCT_TYPES
+        for t in PRODUCT_TYPES:
+            self.assertIn(PRODUCT_FAMILY.get(t), FAMILIES, t)
+
+    def test_all_curated_palettes_meet_wcag_aa(self):
+        from service import palettes as p
+        pairs = [("foreground", "background"), ("card_foreground", "card"), ("muted_foreground", "background"),
+                 ("muted_foreground", "muted"), ("on_primary", "primary"), ("on_secondary", "secondary"),
+                 ("on_accent", "accent"), ("on_cta", "cta")]
+        for fam in p.FAMILIES.values():
+            for o in fam["palettes"]:
+                c = p.build_palette(o["primary"], o["secondary"], o["accent"], o["background"], o["foreground"], o["mode"])
+                for a, b in pairs:
+                    self.assertGreaterEqual(p.contrast(c[a], c[b]), 4.5, (o["name"], a, b))
+
+    def test_any_user_colors_stay_readable(self):
+        from service import palettes as p
+        samples = [["#FACC15"], ["#84CC16", "#FFFFFF"], ["#FFFFFF"], ["#111111", "#D4AF37"],
+                   ["#38BDF8", "#FDBA74", "#A78BFA"], ["#FF00FF"], ["#7F1D1D", "#FCD116"]]
+        for cols in samples:
+            for q in ("shop", "shop, dark"):
+                c = self._ds({"query": q, "brand_colors": cols})["design_system"]["colors"]
+                for a, b in (("foreground", "background"), ("on_primary", "primary"), ("on_accent", "accent"),
+                             ("muted_foreground", "background"), ("on_cta", "cta")):
+                    self.assertGreaterEqual(p.contrast(c[a], c[b]), 4.5, (cols, q, a))
+
+    def test_single_weight_fonts_request_only_400(self):
+        from service.palettes import font_pair
+        url = font_pair("Bebas Neue", "Barlow")["google_fonts_url"]
+        self.assertIn("Bebas+Neue:wght@400&", url)
+        self.assertIn("Barlow:wght@400;500;600;700", url)
+
+    def test_palette_field_selects_exact_curated_palette(self):
+        d = self._ds({"query": "restaurant", "palette": "Supper Club"})
+        self.assertEqual(d["design"]["palette_name"], "Supper Club")
+        self.assertEqual(d["design"]["mode"], "dark")
+        self.assertEqual(call("POST", "/api/design-system", {"query": "restaurant", "palette": "Nope"})[0], 400)
+
 
 if __name__ == "__main__":
     unittest.main()

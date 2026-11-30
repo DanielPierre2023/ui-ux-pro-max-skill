@@ -20,6 +20,7 @@ Configuration (environment variables, set in the Vercel dashboard):
 
 import hmac
 import json
+import re
 import threading
 from contextlib import contextmanager
 import os
@@ -41,7 +42,12 @@ from design_system import (  # noqa: E402
 from preview import format_preview_html  # noqa: E402
 
 import design_system as _engine  # noqa: E402
-from service.product_finder import PRODUCT_TYPES, resolve  # noqa: E402
+from service.product_finder import PRODUCT_TYPES, _normalize, resolve  # noqa: E402
+from service import palettes as pal  # noqa: E402
+from service.user_colors import parse_brand_colors, parse_colors  # noqa: E402
+
+MOOD_TAGS = sorted({t for fam in pal.FAMILIES.values()
+                    for opt in fam["palettes"] + fam["fonts"] for t in opt["tags"]})
 
 # The engine picks the product type from a single search(query, "product")
 # call, and style, colors and fonts all follow from it. Words like "modern"
@@ -71,7 +77,7 @@ def _engine_with_product(product_type):
         finally:
             _engine.search = original
 
-API_VERSION = "1.1.0"
+API_VERSION = "1.2.0"
 MAX_BODY_BYTES = 8 * 1024
 MAX_QUERY_CHARS = 200
 MAX_NAME_CHARS = 80
@@ -163,6 +169,20 @@ def _product_type(body):
     return value
 
 
+def _brand_colors(body):
+    value = body.get("brand_colors")
+    if value in (None, [], ""):
+        return None
+    if isinstance(value, str):
+        value = [v for v in re.split(r"[,;]", value) if v.strip()]
+    if not isinstance(value, list) or not 1 <= len(value) <= 3 or not all(isinstance(v, str) for v in value):
+        raise ApiError(400, "invalid_field", "'brand_colors' must be 1-3 colors (hex like #002B7F or names like 'navy', 'roșu')")
+    try:
+        return parse_brand_colors(value)
+    except ValueError as exc:
+        raise ApiError(400, "invalid_field", f"'brand_colors' has an unknown color: {exc}")
+
+
 def _reject_unknown(body, allowed):
     unknown = sorted(set(body) - set(allowed))
     if unknown:
@@ -176,7 +196,7 @@ def _results_meta(result):
 
 # ---------------------------------------------------------------- handlers
 
-DS_FIELDS = ("query", "product_type", "project_name", "variance", "motion", "density",
+DS_FIELDS = ("query", "product_type", "brand_colors", "palette", "project_name", "variance", "motion", "density",
              "tokens", "format", "include_preview", "lang", "direction")
 
 
@@ -184,6 +204,8 @@ def _design_system_args(body):
     return {
         "query": _string(body, "query", required=True),
         "product_type": _product_type(body),
+        "brand_colors": _brand_colors(body),
+        "palette": _string(body, "palette", max_len=40),
         "project_name": _string(body, "project_name", max_len=MAX_NAME_CHARS),
         "variance": _int(body, "variance", 1, 10),
         "motion": _int(body, "motion", 1, 10),
@@ -216,7 +238,65 @@ def _generate(args):
         else:
             match["method"] = "generic"
     match["category"] = category
-    return ds, match
+    design = _apply_design(ds, args, match)
+    return ds, match, design
+
+
+def _moods(query, translated):
+    words = set(_normalize(query).split())
+    return list(dict.fromkeys(list(translated) + [t for t in MOOD_TAGS if t in words]))
+
+
+def _apply_design(ds, args, match):
+    """Replace engine colors/fonts with the user's colors or a curated palette."""
+    moods = _moods(args["query"], match.get("translated_moods", []))
+    parsed = parse_colors(args["query"])
+    explicit = args.get("brand_colors")
+    user = explicit or parsed["colors"]
+    avoid = parsed["avoid"]
+    fam_id, fam_label, colors, pal_name, mode, fonts, options, font_options = pal.curated(
+        match.get("product_type"), moods, avoid, args.get("palette"))
+    if args.get("palette") and pal_name != args["palette"]:
+        raise ApiError(400, "invalid_field", f"'palette' must be one of: {', '.join(o['name'] for o in options)}")
+    source = "curated"
+    if user:
+        source = "user"
+        chroma = [c for c in user if not pal.is_near_white(c)]
+        whites = [c for c in user if pal.is_near_white(c)]
+        mode = "dark" if "dark" in moods else "light"
+        if not chroma:  # only white given: keep curated hues on a pure white page
+            colors = pal.build_palette(colors["primary"], colors["secondary"], colors["accent"],
+                                       background="#FFFFFF", mode="light")
+        else:
+            primary = chroma[0]
+            secondary = chroma[1] if len(chroma) > 1 else None
+            accent = chroma[2] if len(chroma) > 2 else (chroma[1] if len(chroma) > 1 else colors["accent"])
+            colors = pal.build_palette(primary, secondary, accent,
+                                       background="#FFFFFF" if whites and mode == "light" else None,
+                                       mode=mode)
+        label = parsed["flag"] + " flag" if parsed["flag"] and not explicit else ", ".join(user)
+        colors["notes"] = f"Your colors ({label}); neutrals and text colors derived and contrast-checked"
+        pal_name = "Your colors"
+    ds["colors"] = colors
+    ds["color_mode"] = mode
+    ds["typography"] = fonts
+    checks = {
+        "text_on_background": (colors["foreground"], colors["background"]),
+        "text_on_card": (colors["card_foreground"], colors["card"]),
+        "muted_text": (colors["muted_foreground"], colors["background"]),
+        "on_primary": (colors["on_primary"], colors["primary"]),
+        "on_secondary": (colors["on_secondary"], colors["secondary"]),
+        "on_accent": (colors["on_accent"], colors["accent"]),
+    }
+    return {
+        "family": fam_id, "family_label": fam_label,
+        "palette_source": source, "palette_name": pal_name, "mode": mode,
+        "user_colors": user, "user_color_terms": [] if explicit else parsed["found"],
+        "flag": None if explicit else parsed["flag"], "avoided_colors": avoid,
+        "moods": moods,
+        "contrast": {k: round(pal.contrast(a, b), 2) for k, (a, b) in checks.items()},
+        "palette_options": options, "font_options": font_options,
+    }
 
 
 def _tokens_payload(ds, token_format):
@@ -236,8 +316,8 @@ def handle_design_system(body):
     text_format = _choice(body, "format", TEXT_FORMATS, default="json")
     include_preview = _bool(body, "include_preview")
 
-    ds, match = _generate(args)
-    payload = {"query": args["query"], "match": match, "design_system": ds}
+    ds, match, design = _generate(args)
+    payload = {"query": args["query"], "match": match, "design": design, "design_system": ds}
     if token_format:
         payload["tokens"] = _tokens_payload(ds, token_format)
     if text_format == "markdown":
@@ -248,12 +328,14 @@ def handle_design_system(body):
 
 
 def handle_tokens(body):
-    allowed = ("query", "product_type", "project_name", "variance", "motion", "density", "format")
+    allowed = ("query", "product_type", "brand_colors", "palette", "project_name", "variance", "motion", "density", "format")
     _reject_unknown(body, allowed)
     args = _design_system_args({k: v for k, v in body.items() if k != "format"})
     token_format = _choice(body, "format", TOKEN_FORMATS + ("both",), default="both")
-    ds, match = _generate(args)
-    return {"query": args["query"], "match": match, "tokens": _tokens_payload(ds, token_format)}
+    ds, match, design = _generate(args)
+    return {"query": args["query"], "match": match, "design": {k: design[k] for k in (
+        "family", "palette_source", "palette_name", "mode", "user_colors", "contrast")},
+        "tokens": _tokens_payload(ds, token_format)}
 
 
 def handle_search(body):
@@ -294,6 +376,7 @@ def handle_meta(_body=None):
         "stacks": STACKS,
         "product_types": PRODUCT_TYPES,
         "brief_languages": ["en", "ro"],
+        "families": {k: v["label"] for k, v in pal.FAMILIES.items()},
         "rtl_levels": RTL_LEVELS,
         "token_formats": list(TOKEN_FORMATS) + ["both"],
         "dials": {"variance": [1, 10], "motion": [1, 10], "density": [1, 10]},
